@@ -1,0 +1,55 @@
+---
+- name: Stop running containers
+  shell: |
+    cd {{ project_dir }}
+    docker compose down
+  ignore_errors: yes
+
+# Detect if rebuild needed (only Dockerfiles or package.json changes)
+- name: Check for Dockerfile or dependency changes
+  shell: |
+    cd {{ project_dir }}
+    find . -type f \( -name "Dockerfile" -o -name "package*.json" \) -exec stat --format '%Y %y' {} \; | md5sum
+  register: current_hash
+
+- name: Load previous hash (if any)
+  stat:
+    path: /tmp/doctor_app_last_hash.txt
+  register: hash_file
+
+- name: Read last hash
+  command: cat /tmp/doctor_app_last_hash.txt
+  register: previous_hash
+  when: hash_file.stat.exists
+  ignore_errors: true
+
+- name: Determine if rebuild needed
+  set_fact:
+    rebuild_needed: "{{ (not hash_file.stat.exists) or (current_hash.stdout != previous_hash.stdout) | bool }}"
+
+- name: Save new hash
+  copy:
+    content: "{{ current_hash.stdout }}"
+    dest: /tmp/doctor_app_last_hash.txt
+
+# Start containers (skip build unless needed)
+- name: Start containers using Docker Compose (cached)
+  shell: |
+    cd {{ project_dir }}
+    docker compose up -d
+  when: not rebuild_needed
+
+- name: Start containers using Docker Compose (force rebuild)
+  shell: |
+    cd {{ project_dir }}
+    docker compose up -d --build
+  when: rebuild_needed
+
+- name: Verify running containers
+  shell: docker ps
+  register: docker_output
+
+- debug:
+    msg:
+      - "Rebuild triggered: {{ rebuild_needed }}"
+      - "{{ docker_output.stdout_lines }}"
